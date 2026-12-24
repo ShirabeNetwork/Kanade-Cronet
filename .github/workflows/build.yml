@@ -6,12 +6,16 @@ on:
     tags: ["v*"]
     paths: [UPSTREAM, "patches/**", "scripts/**", "licenses/**", ".github/workflows/build.yml"]
   workflow_dispatch:
+    inputs:
+      target:
+        description: Build only this target, such as windows-x64
+        default: ""
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.target }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 defaults:
@@ -19,16 +23,34 @@ defaults:
     shell: bash
 
 jobs:
+  # `check` is the system the library is for, an older release of it if possible.
+  targets:
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.pick.outputs.build }}
+      interop: ${{ steps.pick.outputs.interop }}
+    steps:
+      - id: pick
+        env:
+          ONLY: ${{ inputs.target }}
+          TARGETS: |
+            [
+              {"target": "linux-x64", "arch": "x64", "runner": "ubuntu-22.04", "check": "ubuntu-22.04", "interop": "ubuntu-24.04", "cache": "~/.cache/ccache"},
+              {"target": "linux-arm64", "arch": "arm64", "runner": "ubuntu-22.04", "check": "ubuntu-22.04-arm", "interop": "ubuntu-24.04-arm", "cache": "~/.cache/ccache"},
+              {"target": "macos-arm64", "arch": "arm64", "runner": "macos-26", "check": "macos-15", "cache": "~/Library/Caches/ccache"},
+              {"target": "macos-x64", "arch": "x64", "runner": "macos-26-intel", "check": "macos-15-intel", "cache": "~/Library/Caches/ccache"},
+              {"target": "windows-x64", "arch": "x64", "runner": "windows-2022", "check": "windows-2022", "cache": "~/AppData/Local/Mozilla/sccache"}
+            ]
+        run: |
+          picked=$(jq -c 'map(select(env.ONLY == "" or .target == env.ONLY))' <<<"$TARGETS")
+          echo "build={\"include\":$picked}" >> "$GITHUB_OUTPUT"
+          echo "interop={\"include\":$(jq -c 'map(select(.interop))' <<<"$picked")}" >> "$GITHUB_OUTPUT"
+
   build:
+    needs: targets
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: linux-x64, arch: x64, runner: ubuntu-22.04, cache: ~/.cache/ccache }
-          - { target: linux-arm64, arch: arm64, runner: ubuntu-22.04, cache: ~/.cache/ccache }
-          - { target: macos-arm64, arch: arm64, runner: macos-26, cache: ~/Library/Caches/ccache }
-          - { target: macos-x64, arch: x64, runner: macos-26-intel, cache: ~/Library/Caches/ccache }
-          - { target: windows-x64, arch: x64, runner: windows-2022, cache: ~/AppData/Local/Mozilla/sccache }
+      matrix: ${{ fromJSON(needs.targets.outputs.build) }}
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
@@ -53,9 +75,12 @@ jobs:
       - name: Tools (Windows)
         if: runner.os == 'Windows'
         run: |
-          curl -sSfLO https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip
           mkdir -p ~/bin
-          unzip -o ninja-win.zip -d ~/bin
+          # The runner's Git Bash has no unzip, and naiveproxy's scripts call it.
+          printf '%s\n' '#!/bin/sh' '# unzip <archive> -d <directory>' '7z x -y -o"$3" "$1"' > ~/bin/unzip
+          chmod +x ~/bin/unzip
+          curl -sSfLO https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip
+          ~/bin/unzip ninja-win.zip -d ~/bin
           cygpath -w ~/bin >> "$GITHUB_PATH"
       - run: scripts/build.sh ${{ matrix.arch }}
       # Kept after a failure too: the next attempt goes on where this one stopped.
@@ -71,21 +96,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  # On the system the library is for, and on an older release of it if possible.
   check:
-    needs: build
+    needs: [targets, build]
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: linux-x64, runner: ubuntu-22.04 }
-          - { target: linux-arm64, runner: ubuntu-22.04-arm }
-          - { target: macos-arm64, runner: macos-15 }
-          - { target: macos-x64, runner: macos-15-intel }
-          - { target: windows-x64, runner: windows-2022 }
+      matrix: ${{ fromJSON(needs.targets.outputs.build) }}
     name: check ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.check }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
@@ -102,16 +120,13 @@ jobs:
   # kanade's client with this library against kanade's server, on a link that
   # loses packets.
   interop:
-    needs: build
-    if: ${{ !cancelled() }}
+    needs: [targets, build]
+    if: ${{ !cancelled() && needs.targets.outputs.interop != '{"include":[]}' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - { target: linux-x64, runner: ubuntu-24.04 }
-          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+      matrix: ${{ fromJSON(needs.targets.outputs.interop) }}
     name: interop ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.interop }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
