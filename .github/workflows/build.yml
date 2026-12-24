@@ -1,0 +1,164 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+    paths: [UPSTREAM, "patches/**", "scripts/**", "licenses/**", ".github/workflows/build.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, arch: x64, runner: ubuntu-22.04, cache: ~/.cache/ccache }
+          - { target: linux-arm64, arch: arm64, runner: ubuntu-22.04, cache: ~/.cache/ccache }
+          - { target: macos-arm64, arch: arm64, runner: macos-26, cache: ~/Library/Caches/ccache }
+          - { target: macos-x64, arch: x64, runner: macos-26-intel, cache: ~/Library/Caches/ccache }
+          - { target: windows-x64, arch: x64, runner: windows-2022, cache: ~/AppData/Local/Mozilla/sccache }
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 350
+    env:
+      CCACHE_MAXSIZE: 1G
+      SCCACHE_CACHE_SIZE: 1G
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@v4
+        with:
+          path: ${{ matrix.cache }}
+          key: compiled-${{ matrix.target }}-${{ hashFiles('UPSTREAM') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: compiled-${{ matrix.target }}-${{ hashFiles('UPSTREAM') }}-
+      - name: Tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build pkg-config ccache
+      - name: Tools (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ninja ccache
+      - name: Tools (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          curl -sSfLO https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip
+          mkdir -p ~/bin
+          unzip -o ninja-win.zip -d ~/bin
+          cygpath -w ~/bin >> "$GITHUB_PATH"
+      - run: scripts/build.sh ${{ matrix.arch }}
+      # Kept after a failure too: the next attempt goes on where this one stopped.
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ${{ matrix.cache }}
+          key: compiled-${{ matrix.target }}-${{ hashFiles('UPSTREAM') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  # On the system the library is for, and on an older release of it if possible.
+  check:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-22.04 }
+          - { target: linux-arm64, runner: ubuntu-22.04-arm }
+          - { target: macos-arm64, runner: macos-15 }
+          - { target: macos-x64, runner: macos-15-intel }
+          - { target: windows-x64, runner: windows-2022 }
+    name: check ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist
+      - run: |
+          tar xzf dist/*.tar.gz -C dist
+          $(command -v python3 || command -v python) scripts/check.py dist/*/
+
+  # kanade's client with this library against kanade's server, on a link that
+  # loses packets.
+  interop:
+    needs: build
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: linux-x64, runner: ubuntu-24.04 }
+          - { target: linux-arm64, runner: ubuntu-24.04-arm }
+    name: interop ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: ShirabeNetwork/Kanade
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist
+      - run: tar xzf dist/*.tar.gz -C dist
+      - run: cargo build --workspace --locked
+      - run: sudo scripts/interop.sh dist/*/libcronet.so
+
+  release:
+    needs: [build, check, interop]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - run: |
+          . ./UPSTREAM
+          [[ $GITHUB_REF_NAME == "v$chromium-"* ]]
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      # The source as it was compiled, so that nobody depends on a branch
+      # that somebody else may delete.
+      - run: |
+          . ./UPSTREAM
+          scripts/source.sh source
+          tar --exclude=./.git --transform "s,^\.,libcronet-$chromium-source," -C source -c . | xz -T0 > "dist/libcronet-$chromium-source.tar.xz"
+          cd dist
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "libcronet ${GITHUB_REF_NAME#v}" --notes-file .github/release-notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}

@@ -1,0 +1,15 @@
+Kanade-Cronet
+Copyright 2026 The kanade authors
+
+The scripts, workflows and documentation in this repository are under the
+Apache License, version 2.0 (see LICENSE).
+
+The files in patches/ change source code of others and are under the licence
+of the files they change: BSD 3-Clause,
+Copyright 2015 The Chromium Authors.
+
+The texts in licenses/ are the licences of components of Chromium.
+
+The libraries that this repository builds consist of code of others:
+Chromium, NaiveProxy and their dependencies. Their licences are in the
+LICENSES.txt of each archive.

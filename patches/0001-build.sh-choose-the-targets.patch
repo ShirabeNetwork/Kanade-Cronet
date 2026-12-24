@@ -1,0 +1,10 @@
+diff --git a/src/build.sh b/src/build.sh
+index 20d729b6..576bff1b 100755
+--- a/src/build.sh
++++ b/src/build.sh
+@@ -132,4 +132,4 @@ if [ "$host_os" = linux ]; then
+   fi
+ fi
+ 
+-ninja -C "$out" naive
++ninja -C "$out" ${NINJA_TARGETS:-naive}

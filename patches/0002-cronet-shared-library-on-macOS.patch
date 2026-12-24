@@ -1,0 +1,26 @@
+diff --git a/src/components/cronet/BUILD.gn b/src/components/cronet/BUILD.gn
+index ca2e6401..4a747100 100644
+--- a/src/components/cronet/BUILD.gn
++++ b/src/components/cronet/BUILD.gn
+@@ -129,7 +129,7 @@ if (false) {
+   # On Windows, Go's CGO cannot link MSVC-compiled static libraries,
+   # so we provide a DLL for runtime loading via purego + memmod.
+   # On Linux, shared library is provided for purego mode and release distribution.
+-  if (is_win || is_linux) {
++  if (is_win || is_linux || is_mac) {
+     shared_library("cronet") {
+       deps = [
+         "//base",
+@@ -156,6 +156,12 @@ if (false) {
+         ldflags =
+             [ "-Wl,--version-script=" + rebase_path("cronet_exports.lst") ]
+       }
++      if (is_mac) {
++        ldflags = [
++          "-Wl,-exported_symbol,_Cronet_*",
++          "-Wl,-exported_symbol,_bidirectional_stream_*",
++        ]
++      }
+     }
+   }
+ }

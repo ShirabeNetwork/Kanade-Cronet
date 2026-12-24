@@ -1,0 +1,4 @@
+# naiveproxy's Chromium with the Cronet C API. BSD 3-Clause.
+repository=https://github.com/SagerNet/naiveproxy
+commit=728f5e7f3bf2a5f22dfe54371cac23cd6bc0443d
+chromium=154.0.8037.49
