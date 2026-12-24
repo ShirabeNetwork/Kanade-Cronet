@@ -11,6 +11,9 @@ import pathlib
 import re
 import sys
 
+# In the headers, but Chromium has never had a definition.
+DECLARED_ONLY = {"Cronet_UploadDataSink_Create", "bidirectional_stream_is_done"}
+
 
 def main(package):
     library = next(package.glob("libcronet.*"))
@@ -23,6 +26,7 @@ def main(package):
             r"^(?:CRONET_EXPORT|GRPC_SUPPORT_EXPORT)\s[^;(]*?\b(\w+)\s*\(",
             header.read_text("utf-8"), re.M,
         ))
+    names -= DECLARED_ONLY
     missing = sorted(n for n in names if not hasattr(cronet, n))
     if missing or len(names) < 100:
         sys.exit(f"{len(names)} functions in the headers, not in the library: {missing}")
