@@ -10,7 +10,7 @@ Builds of libcronet for [kanade](https://github.com/ShirabeNetwork/Kanade): Chro
 From the [releases](https://github.com/ShirabeNetwork/Kanade-Cronet/releases): `libcronet-<Chromium version>-<system>-<processor>.tar.gz` for Linux and macOS on x64 and arm64, and for Windows on x64.
 
 - Linux: glibc 2.31 or newer.
-- macOS: the library has only an ad hoc signature.
+- macOS: 13 or newer. The library has only an ad hoc signature.
 
 To see that a file comes from this repository's workflow:
 
