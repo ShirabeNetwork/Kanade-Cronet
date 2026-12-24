@@ -70,7 +70,18 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ninja-build pkg-config ccache
       - name: Tools (macOS)
         if: runner.os == 'macOS'
-        run: brew install ninja ccache
+        # Homebrew would compile them on Intel.
+        run: |
+          mkdir -p ~/bin && cd ~/bin
+          curl -sSfLO https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-mac.zip
+          curl -sSfLO https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz
+          shasum -a 256 -c <<'SUMS'
+          89a287444b5b3e98f88a945afa50ce937b8ffd1dcc59c555ad9b1baf855298c9  ninja-mac.zip
+          de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  ccache-4.14.4-darwin.tar.gz
+          SUMS
+          unzip -o ninja-mac.zip
+          tar xzf ccache-4.14.4-darwin.tar.gz --strip-components 1
+          echo "$HOME/bin" >> "$GITHUB_PATH"
       - name: Tools (Windows)
         if: runner.os == 'Windows'
         run: |
@@ -79,6 +90,7 @@ jobs:
           printf '%s\n' '#!/bin/sh' '# unzip <archive> -d <directory>' '7z x -y -o"$3" "$1"' > ~/bin/unzip
           chmod +x ~/bin/unzip
           curl -sSfLO https://github.com/ninja-build/ninja/releases/download/v1.12.1/ninja-win.zip
+          echo "f550fec705b6d6ff58f2db3c374c2277a37691678d6aba463adcbb129108467a  ninja-win.zip" | sha256sum --check
           ~/bin/unzip ninja-win.zip -d ~/bin
           cygpath -w ~/bin >> "$GITHUB_PATH"
       - run: scripts/build.sh ${{ matrix.arch }}
