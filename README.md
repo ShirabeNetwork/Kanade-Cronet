@@ -40,5 +40,5 @@ None of them changes what the library does. kanade needs no change to Chromium's
 ## Update it
 
 1. Set the commit and the Chromium version in `UPSTREAM`, and see that the patches still apply: `scripts/source.sh source`.
-2. Push to `main`. The workflow builds every target, checks it on its own system, and runs kanade's interoperability test on Linux.
+2. Push to `main`. The workflow builds every target, checks it on its own system, and runs kanade's client with it against kanade's server.
 3. Tag `v<Chromium version>-<number>`. The workflow builds again, from its cache, and publishes the release.

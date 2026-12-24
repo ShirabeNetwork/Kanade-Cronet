@@ -24,11 +24,11 @@ defaults:
 
 jobs:
   # `check` is the system the library is for, an older release of it if possible.
+  # `interop` is where the programs of kanade get compiled and run with it.
   targets:
     runs-on: ubuntu-24.04
     outputs:
-      build: ${{ steps.pick.outputs.build }}
-      interop: ${{ steps.pick.outputs.interop }}
+      matrix: ${{ steps.pick.outputs.matrix }}
     steps:
       - id: pick
         env:
@@ -37,20 +37,19 @@ jobs:
             [
               {"target": "linux-x64", "arch": "x64", "runner": "ubuntu-22.04", "check": "ubuntu-22.04", "interop": "ubuntu-24.04", "cache": "~/.cache/ccache"},
               {"target": "linux-arm64", "arch": "arm64", "runner": "ubuntu-22.04", "check": "ubuntu-22.04-arm", "interop": "ubuntu-24.04-arm", "cache": "~/.cache/ccache"},
-              {"target": "macos-arm64", "arch": "arm64", "runner": "macos-26", "check": "macos-15", "cache": "~/Library/Caches/ccache"},
-              {"target": "macos-x64", "arch": "x64", "runner": "macos-26-intel", "check": "macos-15-intel", "cache": "~/Library/Caches/ccache"},
-              {"target": "windows-x64", "arch": "x64", "runner": "windows-2022", "check": "windows-2022", "cache": "~/AppData/Local/Mozilla/sccache"}
+              {"target": "macos-arm64", "arch": "arm64", "runner": "macos-26", "check": "macos-15", "interop": "macos-26", "cache": "~/Library/Caches/ccache"},
+              {"target": "macos-x64", "arch": "x64", "runner": "macos-26-intel", "check": "macos-15-intel", "interop": "macos-26-intel", "cache": "~/Library/Caches/ccache"},
+              {"target": "windows-x64", "arch": "x64", "runner": "windows-2022", "check": "windows-2022", "interop": "windows-2022", "cache": "~/AppData/Local/Mozilla/sccache"}
             ]
         run: |
           picked=$(jq -c 'map(select(env.ONLY == "" or .target == env.ONLY))' <<<"$TARGETS")
-          echo "build={\"include\":$picked}" >> "$GITHUB_OUTPUT"
-          echo "interop={\"include\":$(jq -c 'map(select(.interop))' <<<"$picked")}" >> "$GITHUB_OUTPUT"
+          echo "matrix={\"include\":$picked}" >> "$GITHUB_OUTPUT"
 
   build:
     needs: targets
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.build) }}
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     name: build ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
@@ -101,7 +100,7 @@ jobs:
     if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.build) }}
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     name: check ${{ matrix.target }}
     runs-on: ${{ matrix.check }}
     timeout-minutes: 10
@@ -117,14 +116,14 @@ jobs:
           tar xzf dist/*.tar.gz -C dist
           $(command -v python3 || command -v python) scripts/check.py dist/*/
 
-  # kanade's client with this library against kanade's server, on a link that
-  # loses packets.
+  # kanade's client with this library against kanade's server; on Linux also
+  # across a link that loses packets.
   interop:
     needs: [targets, build]
-    if: ${{ !cancelled() && needs.targets.outputs.interop != '{"include":[]}' }}
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.targets.outputs.interop) }}
+      matrix: ${{ fromJSON(needs.targets.outputs.matrix) }}
     name: interop ${{ matrix.target }}
     runs-on: ${{ matrix.interop }}
     timeout-minutes: 30
@@ -139,7 +138,9 @@ jobs:
           path: dist
       - run: tar xzf dist/*.tar.gz -C dist
       - run: cargo build --workspace --locked
-      - run: sudo scripts/interop.sh dist/*/libcronet.so
+      - run: $(command -v python3 || command -v python) scripts/loopback.py dist/*/libcronet.*
+      - if: runner.os == 'Linux'
+        run: sudo scripts/interop.sh dist/*/libcronet.so
 
   release:
     needs: [build, check, interop]
