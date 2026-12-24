@@ -30,6 +30,14 @@ if [ "$system" = linux ]; then
 fi
 export EXTRA_FLAGS="target_cpu=\"$arch\"" NINJA_TARGETS=components/cronet:cronet
 ./get-clang.sh
+if [ "$system" = macos ]; then
+    # Linking a dynamic library takes these two; the compiler's archive has
+    # neither, and naiveproxy itself never links one.
+    for tool in llvm-otool llvm-nm; do
+        [ -e "third_party/llvm-build/Release+Asserts/bin/$tool" ] ||
+            ln -s "$(xcrun -f "$tool")" "third_party/llvm-build/Release+Asserts/bin/$tool"
+    done
+fi
 ./build.sh
 
 name=libcronet-$chromium-$system-$arch
