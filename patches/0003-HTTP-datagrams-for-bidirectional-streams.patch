@@ -1,0 +1,815 @@
+diff --git a/src/components/grpc_support/bidirectional_stream.cc b/src/components/grpc_support/bidirectional_stream.cc
+index 069db56..ebe7289 100644
+--- a/src/components/grpc_support/bidirectional_stream.cc
++++ b/src/components/grpc_support/bidirectional_stream.cc
+@@ -150,6 +150,25 @@ bool BidirectionalStream::WriteData(const char* buffer,
+   return true;
+ }
+ 
++bool BidirectionalStream::SendDatagrams(const char* buffer,
++                                        std::vector<size_t> sizes) {
++  if (!buffer) {
++    return false;
++  }
++  size_t total = 0;
++  for (size_t size : sizes) {
++    total += size;
++  }
++  PostToNetworkThread(
++      FROM_HERE,
++      base::BindOnce(&BidirectionalStream::SendDatagramsOnNetworkThread,
++                     weak_this_,
++                     base::MakeRefCounted<net::WrappedIOBuffer>(
++                         UNSAFE_TODO(base::span(buffer, total))),
++                     std::move(sizes)));
++  return true;
++}
++
+ void BidirectionalStream::Flush() {
+   PostToNetworkThread(
+       FROM_HERE,
+@@ -277,6 +296,20 @@ void BidirectionalStream::OnFailed(int error) {
+   delegate_->OnFailed(error);
+ }
+ 
++void BidirectionalStream::OnDatagramsReady(size_t max_size) {
++  DCHECK(IsOnNetworkThread());
++  if (bidi_stream_) {
++    delegate_->OnDatagramsReady(max_size);
++  }
++}
++
++void BidirectionalStream::OnDatagramReceived(std::string_view payload) {
++  DCHECK(IsOnNetworkThread());
++  if (bidi_stream_) {
++    delegate_->OnDatagramReceived(payload);
++  }
++}
++
+ void BidirectionalStream::StartOnNetworkThread(
+     std::unique_ptr<net::BidirectionalStreamRequestInfo> request_info) {
+   DCHECK(IsOnNetworkThread());
+@@ -343,6 +376,28 @@ void BidirectionalStream::WriteDataOnNetworkThread(
+     FlushOnNetworkThread();
+ }
+ 
++void BidirectionalStream::SendDatagramsOnNetworkThread(
++    scoped_refptr<net::WrappedIOBuffer> buffer,
++    std::vector<size_t> sizes) {
++  DCHECK(IsOnNetworkThread());
++  if (!bidi_stream_) {
++    return;
++  }
++  const char* data = buffer->data();
++  std::vector<std::string_view> payloads;
++  payloads.reserve(sizes.size());
++  size_t offset = 0;
++  for (size_t size : sizes) {
++    payloads.emplace_back(UNSAFE_TODO(data + offset), size);
++    offset += size;
++  }
++  // QUIC copies what it cannot send at once.
++  size_t dropped = bidi_stream_->SendDatagrams(payloads);
++  payloads.clear();
++  buffer = nullptr;
++  delegate_->OnDatagramsSent(data, dropped);
++}
++
+ void BidirectionalStream::FlushOnNetworkThread() {
+   DCHECK(IsOnNetworkThread());
+   if (!bidi_stream_)
+diff --git a/src/components/grpc_support/bidirectional_stream.h b/src/components/grpc_support/bidirectional_stream.h
+index 2cec8e1..0f7e15a 100644
+--- a/src/components/grpc_support/bidirectional_stream.h
++++ b/src/components/grpc_support/bidirectional_stream.h
+@@ -6,6 +6,7 @@
+ #define COMPONENTS_GRPC_SUPPORT_BIDIRECTIONAL_STREAM_H_
+ 
+ #include <memory>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -62,6 +63,15 @@ class BidirectionalStream : public net::BidirectionalStream::Delegate {
+     virtual void OnFailed(int error) = 0;
+ 
+     virtual void OnCanceled() = 0;
++
++    // See net::BidirectionalStream::Delegate.
++    virtual void OnDatagramsReady(size_t max_size) = 0;
++
++    virtual void OnDatagramReceived(std::string_view payload) = 0;
++
++    // The buffer passed to SendDatagrams() is no longer in use. |dropped| of
++    // its datagrams were not sent.
++    virtual void OnDatagramsSent(const char* data, size_t dropped) = 0;
+   };
+ 
+   BidirectionalStream(net::URLRequestContextGetter* request_context_getter,
+@@ -102,6 +112,10 @@ class BidirectionalStream : public net::BidirectionalStream::Delegate {
+   // passed to remote to indicate end of stream.
+   bool WriteData(const char* buffer, int count, bool end_of_stream);
+ 
++  // Sends HTTP datagrams that lie one after another in |buffer|, each as long
++  // as |sizes| says. May be called again before OnDatagramsSent().
++  bool SendDatagrams(const char* buffer, std::vector<size_t> sizes);
++
+   // Sends buffers passed to WriteData().
+   void Flush();
+ 
+@@ -188,6 +202,8 @@ class BidirectionalStream : public net::BidirectionalStream::Delegate {
+   void OnDataSent() override;
+   void OnTrailersReceived(const quiche::HttpHeaderBlock& trailers) override;
+   void OnFailed(int error) override;
++  void OnDatagramsReady(size_t max_size) override;
++  void OnDatagramReceived(std::string_view payload) override;
+   // Helper method to derive OnSucceeded.
+   void MaybeOnSucceded();
+ 
+@@ -198,6 +214,8 @@ class BidirectionalStream : public net::BidirectionalStream::Delegate {
+   void WriteDataOnNetworkThread(scoped_refptr<net::WrappedIOBuffer> read_buffer,
+                                 int buffer_size,
+                                 bool end_of_stream);
++  void SendDatagramsOnNetworkThread(scoped_refptr<net::WrappedIOBuffer> buffer,
++                                    std::vector<size_t> sizes);
+   void FlushOnNetworkThread();
+   void SendFlushingWriteData();
+   void CancelOnNetworkThread();
+diff --git a/src/components/grpc_support/bidirectional_stream_c.cc b/src/components/grpc_support/bidirectional_stream_c.cc
+index 8988a28..a8261b8 100644
+--- a/src/components/grpc_support/bidirectional_stream_c.cc
++++ b/src/components/grpc_support/bidirectional_stream_c.cc
+@@ -8,6 +8,8 @@
+ 
+ #include <memory>
+ #include <string>
++#include <string_view>
++#include <utility>
+ #include <vector>
+ 
+ #include "base/compiler_specific.h"
+@@ -111,6 +113,16 @@ class BidirectionalStreamAdapter final
+ 
+   void OnCanceled() override;
+ 
++  void OnDatagramsReady(size_t max_size) override;
++
++  void OnDatagramReceived(std::string_view payload) override;
++
++  void OnDatagramsSent(const char* data, size_t dropped) override;
++
++  static void SetDatagramCallback(
++      bidirectional_stream* stream,
++      const bidirectional_stream_datagram_callback* callback);
++
+   bidirectional_stream* c_stream() const { return c_stream_.get(); }
+ 
+   static grpc_support::BidirectionalStream* GetStream(
+@@ -129,6 +141,8 @@ class BidirectionalStreamAdapter final
+   // C side
+   std::unique_ptr<bidirectional_stream> c_stream_;
+   raw_ptr<const bidirectional_stream_callback> c_callback_;
++  raw_ptr<const bidirectional_stream_datagram_callback> c_datagram_callback_ =
++      nullptr;
+ };
+ 
+ BidirectionalStreamAdapter::BidirectionalStreamAdapter(
+@@ -194,6 +208,35 @@ void BidirectionalStreamAdapter::OnCanceled() {
+   c_callback_->on_canceled(c_stream());
+ }
+ 
++void BidirectionalStreamAdapter::OnDatagramsReady(size_t max_size) {
++  if (c_datagram_callback_) {
++    c_datagram_callback_->on_datagrams_ready(c_stream(),
++                                             static_cast<int>(max_size));
++  }
++}
++
++void BidirectionalStreamAdapter::OnDatagramReceived(std::string_view payload) {
++  if (c_datagram_callback_) {
++    c_datagram_callback_->on_datagram_received(
++        c_stream(), payload.data(), static_cast<int>(payload.size()));
++  }
++}
++
++void BidirectionalStreamAdapter::OnDatagramsSent(const char* data,
++                                                 size_t dropped) {
++  if (c_datagram_callback_) {
++    c_datagram_callback_->on_datagrams_sent(c_stream(), data,
++                                            static_cast<int>(dropped));
++  }
++}
++
++void BidirectionalStreamAdapter::SetDatagramCallback(
++    bidirectional_stream* stream,
++    const bidirectional_stream_datagram_callback* callback) {
++  static_cast<BidirectionalStreamAdapter*>(stream->obj)->c_datagram_callback_ =
++      callback;
++}
++
+ grpc_support::BidirectionalStream* BidirectionalStreamAdapter::GetStream(
+     bidirectional_stream* stream) {
+   DCHECK(stream);
+@@ -292,6 +335,25 @@ int bidirectional_stream_write(bidirectional_stream* stream,
+       buffer, count, end_of_stream);
+ }
+ 
++void bidirectional_stream_set_datagram_callback(
++    bidirectional_stream* stream,
++    const bidirectional_stream_datagram_callback* callback) {
++  BidirectionalStreamAdapter::SetDatagramCallback(stream, callback);
++}
++
++int bidirectional_stream_send_datagrams(bidirectional_stream* stream,
++                                        const char* buffer,
++                                        const int* sizes,
++                                        int count) {
++  std::vector<size_t> lengths;
++  lengths.reserve(count);
++  for (int i = 0; i < count; ++i) {
++    lengths.push_back(UNSAFE_TODO(sizes[i]));
++  }
++  return BidirectionalStreamAdapter::GetStream(stream)->SendDatagrams(
++      buffer, std::move(lengths));
++}
++
+ void bidirectional_stream_flush(bidirectional_stream* stream) {
+   return BidirectionalStreamAdapter::GetStream(stream)->Flush();
+ }
+diff --git a/src/components/grpc_support/include/bidirectional_stream_c.h b/src/components/grpc_support/include/bidirectional_stream_c.h
+index 943fe85..c1ba860 100644
+--- a/src/components/grpc_support/include/bidirectional_stream_c.h
++++ b/src/components/grpc_support/include/bidirectional_stream_c.h
+@@ -121,6 +121,42 @@ typedef struct bidirectional_stream_callback {
+   void (*on_canceled)(bidirectional_stream* stream);
+ } bidirectional_stream_callback;
+ 
++/* HTTP datagrams (RFC 9297) of extended CONNECT requests over HTTP/3.
++ *
++ * A request becomes an extended CONNECT (RFC 9220) if its method is CONNECT and
++ * it has a header named "-connect-protocol". The value, such as "connect-udp",
++ * is sent as ":protocol". The request waits for the server's SETTINGS, and
++ * fails with ERR_METHOD_NOT_SUPPORTED if those do not allow it or if the
++ * connection is not HTTP/3. The body of the stream is not interpreted: capsules
++ * are up to the application.
++ *
++ * All of these are invoked on the network thread, under the rules that hold for
++ * bidirectional_stream_callback.
++ */
++typedef struct bidirectional_stream_datagram_callback {
++  /* Invoked once, just before on_stream_ready(). |max_size| is the largest
++   * payload that can be sent, or 0 if the server does not take datagrams.
++   */
++  void (*on_datagrams_ready)(bidirectional_stream* stream, int max_size);
++
++  /* Invoked for every datagram that arrives. |data| is valid for the duration
++   * of the call. The stream may be cancelled from here, but not destroyed.
++   */
++  void (*on_datagram_received)(bidirectional_stream* stream,
++                               const char* data,
++                               int size);
++
++  /* Invoked once for every call of bidirectional_stream_send_datagrams(), in
++   * the same order, unless on_succeeded(), on_failed() or on_canceled() comes
++   * first: |data| is no longer in use. |dropped| of the datagrams were too
++   * large or not supported. Those that waited too long for congestion control
++   * are not counted.
++   */
++  void (*on_datagrams_sent)(bidirectional_stream* stream,
++                            const char* data,
++                            int dropped);
++} bidirectional_stream_datagram_callback;
++
+ /* Creates a new stream object that uses |engine| and |callback|. All stream
+  * tasks are performed asynchronously on the |engine| network thread. |callback|
+  * methods are invoked synchronously on the |engine| network thread, but must
+@@ -209,6 +245,25 @@ int bidirectional_stream_write(bidirectional_stream* stream,
+                                int buffer_length,
+                                bool end_of_stream);
+ 
++/* Asks for datagrams. Must be called before bidirectional_stream_start().
++ * |callback| must remain valid until the stream is destroyed.
++ */
++GRPC_SUPPORT_EXPORT
++void bidirectional_stream_set_datagram_callback(
++    bidirectional_stream* stream,
++    const bidirectional_stream_datagram_callback* callback);
++
++/* Sends |count| datagrams that lie one after another in |data|, with the
++ * lengths in |sizes|. |sizes| is copied, |data| must remain valid until
++ * on_datagrams_sent(). May be called again before that. Must not be called
++ * before on_stream_ready().
++ */
++GRPC_SUPPORT_EXPORT
++int bidirectional_stream_send_datagrams(bidirectional_stream* stream,
++                                        const char* data,
++                                        const int* sizes,
++                                        int count);
++
+ /**
+  * Flushes pending writes. This method should not be called before invocation of
+  * on_stream_ready() method of the bidirectional_stream_callback.
+diff --git a/src/net/http/bidirectional_stream.cc b/src/net/http/bidirectional_stream.cc
+index 46fda0c..8804d4f 100644
+--- a/src/net/http/bidirectional_stream.cc
++++ b/src/net/http/bidirectional_stream.cc
+@@ -168,6 +168,11 @@ void BidirectionalStream::SendvData(
+   }
+ }
+ 
++size_t BidirectionalStream::SendDatagrams(
++    const std::vector<std::string_view>& payloads) {
++  return stream_impl_ ? stream_impl_->SendDatagrams(payloads) : payloads.size();
++}
++
+ NextProto BidirectionalStream::GetProtocol() const {
+   if (!stream_impl_) {
+     return NextProto::kProtoUnknown;
+@@ -340,6 +345,14 @@ void BidirectionalStream::OnFailed(int status) {
+   NotifyFailed(status);
+ }
+ 
++void BidirectionalStream::OnDatagramsReady(size_t max_size) {
++  delegate_->OnDatagramsReady(max_size);
++}
++
++void BidirectionalStream::OnDatagramReceived(std::string_view payload) {
++  delegate_->OnDatagramReceived(payload);
++}
++
+ void BidirectionalStream::OnStreamReady(const ProxyInfo& used_proxy_info,
+                                         std::unique_ptr<HttpStream> stream) {
+   NOTREACHED();
+@@ -376,6 +389,11 @@ void BidirectionalStream::OnBidirectionalStreamImplReady(
+   used_proxy_info_ = used_proxy_info;
+ 
+   stream_request_.reset();
++  if (request_info_->extra_headers.HasHeader(kExtendedConnectHeader) &&
++      !stream->SupportsExtendedConnect()) {
++    NotifyFailed(ERR_METHOD_NOT_SUPPORTED);
++    return;
++  }
+   stream_impl_ = std::move(stream);
+   stream_impl_->Start(request_info_.get(), net_log_,
+                       send_request_headers_automatically_, this,
+diff --git a/src/net/http/bidirectional_stream.h b/src/net/http/bidirectional_stream.h
+index 7178a6f..1bfec54 100644
+--- a/src/net/http/bidirectional_stream.h
++++ b/src/net/http/bidirectional_stream.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/compiler_specific.h"
+@@ -103,6 +104,15 @@ class NET_EXPORT BidirectionalStream : public BidirectionalStreamImpl::Delegate,
+     // point. No other delegate functions will be called after this.
+     virtual void OnFailed(int error) = 0;
+ 
++    // For extended CONNECT requests over HTTP/3 only, just before
++    // OnStreamReady(): SendDatagrams() takes payloads of up to |max_size|
++    // bytes. 0 if the server does not take datagrams.
++    virtual void OnDatagramsReady(size_t max_size) {}
++
++    // Called for every HTTP datagram that arrives. The delegate must not
++    // destroy the stream from here.
++    virtual void OnDatagramReceived(std::string_view payload) {}
++
+    protected:
+     virtual ~Delegate();
+   };
+@@ -158,6 +168,9 @@ class NET_EXPORT BidirectionalStream : public BidirectionalStreamImpl::Delegate,
+   // greater than 0 or until Delegate::OnDataRead is invoked.
+   int ReadData(IOBuffer* buf, int buf_len);
+ 
++  // See BidirectionalStreamImpl::SendDatagrams().
++  size_t SendDatagrams(const std::vector<std::string_view>& payloads);
++
+   // Sends data. This should not be called before Delegate::OnStreamReady is
+   // invoked, and should not be called again until Delegate::OnDataSent is
+   // invoked. If |end_stream| is true, the DATA frame will have an END_STREAM
+@@ -200,6 +213,8 @@ class NET_EXPORT BidirectionalStream : public BidirectionalStreamImpl::Delegate,
+   void OnDataSent() override;
+   void OnTrailersReceived(const quiche::HttpHeaderBlock& trailers) override;
+   void OnFailed(int error) override;
++  void OnDatagramsReady(size_t max_size) override;
++  void OnDatagramReceived(std::string_view payload) override;
+ 
+   // HttpStreamRequest::Delegate implementation:
+   void OnStreamReady(const ProxyInfo& used_proxy_info,
+diff --git a/src/net/http/bidirectional_stream_impl.cc b/src/net/http/bidirectional_stream_impl.cc
+index 2113227..5688081 100644
+--- a/src/net/http/bidirectional_stream_impl.cc
++++ b/src/net/http/bidirectional_stream_impl.cc
+@@ -14,4 +14,13 @@ BidirectionalStreamImpl::BidirectionalStreamImpl() = default;
+ 
+ BidirectionalStreamImpl::~BidirectionalStreamImpl() = default;
+ 
++size_t BidirectionalStreamImpl::SendDatagrams(
++    const std::vector<std::string_view>& payloads) {
++  return payloads.size();
++}
++
++bool BidirectionalStreamImpl::SupportsExtendedConnect() const {
++  return false;
++}
++
+ }  // namespace net
+diff --git a/src/net/http/bidirectional_stream_impl.h b/src/net/http/bidirectional_stream_impl.h
+index 0985774..789b79f 100644
+--- a/src/net/http/bidirectional_stream_impl.h
++++ b/src/net/http/bidirectional_stream_impl.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/memory/scoped_refptr.h"
+@@ -86,6 +87,15 @@ class NET_EXPORT_PRIVATE BidirectionalStreamImpl {
+     // point. No other delegate functions will be called after this.
+     virtual void OnFailed(int status) = 0;
+ 
++    // For extended CONNECT requests over HTTP/3 only, just before
++    // OnStreamReady(): SendDatagrams() takes payloads of up to |max_size|
++    // bytes. 0 if the server does not take datagrams.
++    virtual void OnDatagramsReady(size_t max_size) {}
++
++    // Called for every HTTP datagram that arrives. The delegate must not
++    // destroy the stream from here.
++    virtual void OnDatagramReceived(std::string_view payload) {}
++
+    protected:
+     virtual ~Delegate();
+   };
+@@ -139,6 +149,14 @@ class NET_EXPORT_PRIVATE BidirectionalStreamImpl {
+                          const std::vector<int>& lengths,
+                          bool end_stream) = 0;
+ 
++  // Sends HTTP datagrams (RFC 9297), several to a packet if they fit. Returns
++  // how many could not be sent, for being too large or because the server does
++  // not take any. Congestion control may drop more of them later.
++  virtual size_t SendDatagrams(const std::vector<std::string_view>& payloads);
++
++  // Whether an extended CONNECT request may use this stream.
++  virtual bool SupportsExtendedConnect() const;
++
+   // Returns the protocol used by this stream. If stream has not been
+   // established, return kProtoUnknown.
+   virtual NextProto GetProtocol() const = 0;
+diff --git a/src/net/quic/bidirectional_stream_quic_impl.cc b/src/net/quic/bidirectional_stream_quic_impl.cc
+index 83bf267..446fd0a 100644
+--- a/src/net/quic/bidirectional_stream_quic_impl.cc
++++ b/src/net/quic/bidirectional_stream_quic_impl.cc
+@@ -193,6 +193,26 @@ void BidirectionalStreamQuicImpl::SendvData(
+   }
+ }
+ 
++size_t BidirectionalStreamQuicImpl::SendDatagrams(
++    const std::vector<std::string_view>& payloads) {
++  if (!stream_ || !has_sent_headers_) {
++    return payloads.size();
++  }
++  std::unique_ptr<quic::QuicConnection::ScopedPacketFlusher> bundler(
++      session_->CreatePacketBundler());
++  size_t dropped = 0;
++  for (std::string_view payload : payloads) {
++    if (stream_->WriteDatagram(payload) != OK) {
++      ++dropped;
++    }
++  }
++  return dropped;
++}
++
++bool BidirectionalStreamQuicImpl::SupportsExtendedConnect() const {
++  return true;
++}
++
+ NextProto BidirectionalStreamQuicImpl::GetProtocol() const {
+   return negotiated_protocol_;
+ }
+@@ -258,9 +278,45 @@ void BidirectionalStreamQuicImpl::OnStreamReady(int rv) {
+       base::BindOnce(&BidirectionalStreamQuicImpl::ReadInitialHeaders,
+                      weak_factory_.GetWeakPtr()));
+ 
++  if (request_info_->extra_headers.HasHeader(kExtendedConnectHeader)) {
++    // Such a request must not be sent before the server has said that it takes
++    // them. If the session closes first, reading the headers fails.
++    stream_->RegisterHttp3DatagramVisitorKeepingBody(this);
++    session_->CallAfterSettings(
++        base::BindOnce(&BidirectionalStreamQuicImpl::OnSettingsReceived,
++                       weak_factory_.GetWeakPtr()));
++    return;
++  }
++
++  NotifyStreamReady();
++}
++
++void BidirectionalStreamQuicImpl::OnSettingsReceived() {
++  if (!stream_->IsOpen()) {
++    // Reading the headers reports why.
++    return;
++  }
++  if (!session_->AllowsExtendedConnect()) {
++    NotifyError(ERR_METHOD_NOT_SUPPORTED);
++    return;
++  }
++  if (delegate_) {
++    delegate_->OnDatagramsReady(stream_->MaxDatagramSize());
++  }
+   NotifyStreamReady();
+ }
+ 
++void BidirectionalStreamQuicImpl::OnHttp3Datagram(quic::QuicStreamId stream_id,
++                                                  std::string_view payload) {
++  if (delegate_) {
++    delegate_->OnDatagramReceived(payload);
++  }
++}
++
++void BidirectionalStreamQuicImpl::OnUnknownCapsule(
++    quic::QuicStreamId stream_id,
++    const quiche::UnknownCapsule& capsule) {}
++
+ void BidirectionalStreamQuicImpl::OnSendDataComplete(int rv) {
+   CHECK(may_invoke_callbacks_);
+   DCHECK_NE(ERR_IO_PENDING, rv);
+diff --git a/src/net/quic/bidirectional_stream_quic_impl.h b/src/net/quic/bidirectional_stream_quic_impl.h
+index 4bdee7f..7dffc6c 100644
+--- a/src/net/quic/bidirectional_stream_quic_impl.h
++++ b/src/net/quic/bidirectional_stream_quic_impl.h
+@@ -8,6 +8,7 @@
+ #include <stdint.h>
+ 
+ #include <memory>
++#include <string_view>
+ #include <vector>
+ 
+ #include "base/memory/raw_ptr.h"
+@@ -29,7 +30,8 @@ struct BidirectionalStreamRequestInfo;
+ class IOBuffer;
+ 
+ class NET_EXPORT_PRIVATE BidirectionalStreamQuicImpl
+-    : public BidirectionalStreamImpl {
++    : public BidirectionalStreamImpl,
++      public quic::QuicSpdyStream::Http3DatagramVisitor {
+  public:
+   explicit BidirectionalStreamQuicImpl(
+       std::unique_ptr<QuicChromiumClientSession::Handle> session);
+@@ -52,15 +54,24 @@ class NET_EXPORT_PRIVATE BidirectionalStreamQuicImpl
+   void SendvData(const std::vector<scoped_refptr<IOBuffer>>& buffers,
+                  const std::vector<int>& lengths,
+                  bool end_stream) override;
++  size_t SendDatagrams(const std::vector<std::string_view>& payloads) override;
++  bool SupportsExtendedConnect() const override;
+   NextProto GetProtocol() const override;
+   int64_t GetTotalReceivedBytes() const override;
+   int64_t GetTotalSentBytes() const override;
+   bool GetLoadTimingInfo(LoadTimingInfo* load_timing_info) const override;
+   void PopulateNetErrorDetails(NetErrorDetails* details) override;
+ 
++  // quic::QuicSpdyStream::Http3DatagramVisitor implementation:
++  void OnHttp3Datagram(quic::QuicStreamId stream_id,
++                       std::string_view payload) override;
++  void OnUnknownCapsule(quic::QuicStreamId stream_id,
++                        const quiche::UnknownCapsule& capsule) override;
++
+  private:
+   int WriteHeaders();
+   void OnStreamReady(int rv);
++  void OnSettingsReceived();
+   void OnSendDataComplete(int rv);
+   void ReadInitialHeaders();
+   void OnReadInitialHeadersComplete(int rv);
+diff --git a/src/net/quic/quic_chromium_client_session.cc b/src/net/quic/quic_chromium_client_session.cc
+index b2ae405..d80a2ba 100644
+--- a/src/net/quic/quic_chromium_client_session.cc
++++ b/src/net/quic/quic_chromium_client_session.cc
+@@ -1271,6 +1271,34 @@ size_t QuicChromiumClientSession::WriteHeadersOnHeadersStream(
+                                          std::move(ack_listener));
+ }
+ 
++bool QuicChromiumClientSession::OnSettingsFrame(
++    const quic::SettingsFrame& frame) {
++  if (!quic::QuicSpdyClientSessionBase::OnSettingsFrame(frame)) {
++    return false;
++  }
++  for (base::OnceClosure& callback :
++       std::exchange(settings_callbacks_, {})) {
++    task_runner_->PostTask(FROM_HERE, std::move(callback));
++  }
++  return true;
++}
++
++void QuicChromiumClientSession::Handle::CallAfterSettings(
++    base::OnceClosure callback) {
++  if (!session_) {
++    return;
++  }
++  if (session_->settings_received()) {
++    session_->task_runner_->PostTask(FROM_HERE, std::move(callback));
++  } else {
++    session_->settings_callbacks_.push_back(std::move(callback));
++  }
++}
++
++bool QuicChromiumClientSession::Handle::AllowsExtendedConnect() const {
++  return session_ && session_->allow_extended_connect();
++}
++
+ void QuicChromiumClientSession::OnHttp3GoAway(uint64_t id) {
+   quic::QuicSpdySession::OnHttp3GoAway(id);
+   NotifyFactoryOfSessionGoingAway();
+diff --git a/src/net/quic/quic_chromium_client_session.h b/src/net/quic/quic_chromium_client_session.h
+index 64fd6db..4e2da78 100644
+--- a/src/net/quic/quic_chromium_client_session.h
++++ b/src/net/quic/quic_chromium_client_session.h
+@@ -21,6 +21,7 @@
+ 
+ #include "base/containers/flat_map.h"
+ #include "base/feature_list.h"
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/raw_ptr_exclusion.h"
+ #include "base/observer_list.h"
+@@ -265,6 +266,14 @@ class NET_EXPORT_PRIVATE QuicChromiumClientSession
+     std::unique_ptr<quic::QuicConnection::ScopedPacketFlusher>
+     CreatePacketBundler();
+ 
++    // Runs |callback| as soon as the server's SETTINGS have arrived, which is
++    // when AllowsExtendedConnect() and the support for datagrams are known.
++    // Never synchronously, and never if the session closes before that.
++    void CallAfterSettings(base::OnceClosure callback);
++
++    // Whether the server takes extended CONNECT requests.
++    bool AllowsExtendedConnect() const;
++
+     // Populates network error details for this session.
+     void PopulateNetErrorDetails(NetErrorDetails* details) const;
+ 
+@@ -781,6 +790,7 @@ class NET_EXPORT_PRIVATE QuicChromiumClientSession
+       quiche::QuicheReferenceCountedPointer<quic::QuicAckListenerInterface>
+           ack_listener) override;
+   void OnHttp3GoAway(uint64_t id) override;
++  bool OnSettingsFrame(const quic::SettingsFrame& frame) override;
+   void OnAcceptChFrameReceivedViaAlps(
+       const quic::AcceptChFrame& frame) override;
+   void OnOriginFrame(const quic::OriginFrame& frame) override;
+@@ -1325,6 +1335,9 @@ class NET_EXPORT_PRIVATE QuicChromiumClientSession
+ 
+   bool crypto_handshake_complete_ = false;
+ 
++  // See Handle::CallAfterSettings().
++  std::vector<base::OnceClosure> settings_callbacks_;
++
+   base::WeakPtrFactory<QuicChromiumClientSession> weak_factory_{this};
+ };
+ 
+diff --git a/src/net/quic/quic_chromium_client_stream.cc b/src/net/quic/quic_chromium_client_stream.cc
+index 851aa37..2becfeb 100644
+--- a/src/net/quic/quic_chromium_client_stream.cc
++++ b/src/net/quic/quic_chromium_client_stream.cc
+@@ -387,6 +387,40 @@ void QuicChromiumClientStream::Handle::RegisterHttp3DatagramVisitor(
+   }
+ }
+ 
++void QuicChromiumClientStream::Handle::RegisterHttp3DatagramVisitorKeepingBody(
++    Http3DatagramVisitor* visitor) {
++  if (stream_) {
++    stream_->keeps_body_ = true;
++  }
++  RegisterHttp3DatagramVisitor(visitor);
++}
++
++int QuicChromiumClientStream::Handle::WriteDatagram(std::string_view payload) {
++  ScopedBoolSaver saver(&may_invoke_callbacks_, false);
++  if (!stream_) {
++    return net_error_;
++  }
++  if (!stream_->SupportsH3Datagram()) {
++    return ERR_NOT_IMPLEMENTED;
++  }
++  if (payload.size() > stream_->GetMaxDatagramSize()) {
++    return ERR_MSG_TOO_BIG;
++  }
++  switch (stream_->SendHttp3Datagram(payload)) {
++    case quic::DATAGRAM_STATUS_SUCCESS:
++    case quic::DATAGRAM_STATUS_BLOCKED:
++      return OK;
++    case quic::DATAGRAM_STATUS_TOO_LARGE:
++      return ERR_MSG_TOO_BIG;
++    default:
++      return ERR_FAILED;
++  }
++}
++
++size_t QuicChromiumClientStream::Handle::MaxDatagramSize() const {
++  return SupportsH3Datagram() ? stream_->GetMaxDatagramSize() : 0;
++}
++
+ void QuicChromiumClientStream::Handle::UnregisterHttp3DatagramVisitor() {
+   if (stream_ && datagram_visitor_registered_) {
+     stream_->UnregisterHttp3DatagramVisitor();
+@@ -769,6 +803,10 @@ void QuicChromiumClientStream::OnError(int error) {
+   }
+ }
+ 
++bool QuicChromiumClientStream::uses_capsules() const {
++  return !keeps_body_ && quic::QuicSpdyStream::uses_capsules();
++}
++
+ bool QuicChromiumClientStream::SupportsH3Datagram() const {
+   return session_->SupportsH3Datagram();
+ }
+diff --git a/src/net/quic/quic_chromium_client_stream.h b/src/net/quic/quic_chromium_client_stream.h
+index 4f6d475..963b5c2 100644
+--- a/src/net/quic/quic_chromium_client_stream.h
++++ b/src/net/quic/quic_chromium_client_stream.h
+@@ -127,6 +127,19 @@ class NET_EXPORT_PRIVATE QuicChromiumClientStream
+     // Registers |visitor| to receive HTTP/3 datagrams on the stream.
+     void RegisterHttp3DatagramVisitor(Http3DatagramVisitor* visitor);
+ 
++    // The same, but leaves the body to ReadBody(): by default QUICHE parses it
++    // as capsules once there is a visitor, and nothing else gets to see it.
++    void RegisterHttp3DatagramVisitorKeepingBody(Http3DatagramVisitor* visitor);
++
++    // Sends |payload| in an HTTP/3 datagram, or queues it for a short time if
++    // congestion control has no room. Returns OK in both cases,
++    // ERR_MSG_TOO_BIG if it can never fit, and another error if the stream is
++    // closed or the server does not take datagrams.
++    int WriteDatagram(std::string_view payload);
++
++    // The largest payload that WriteDatagram() takes; 0 if it takes none.
++    size_t MaxDatagramSize() const;
++
+     // Unregisters an HTTP/3 datagram visitor.
+     void UnregisterHttp3DatagramVisitor();
+ 
+@@ -340,6 +353,9 @@ class NET_EXPORT_PRIVATE QuicChromiumClientStream
+   using quic::QuicSpdyStream::HasBufferedData;
+   using quic::QuicStream::sequencer;
+ 
++ protected:
++  bool uses_capsules() const override;
++
+  private:
+   void NotifyHandleOfInitialHeadersAvailableLater();
+   void NotifyHandleOfInitialHeadersAvailable();
+@@ -363,6 +379,8 @@ class NET_EXPORT_PRIVATE QuicChromiumClientStream
+   // True if non-informational (non-1xx) initial headers have been delivered to
+   // the handle.
+   bool headers_delivered_ = false;
++  // See Handle::RegisterHttp3DatagramVisitorKeepingBody().
++  bool keeps_body_ = false;
+   // Stores the initial header until they are delivered to the handle.
+   quiche::HttpHeaderBlock initial_headers_;
+   // Length of the HEADERS frame containing initial headers.
+diff --git a/src/net/spdy/spdy_http_utils.cc b/src/net/spdy/spdy_http_utils.cc
+index 08cf0e5..be8c134 100644
+--- a/src/net/spdy/spdy_http_utils.cc
++++ b/src/net/spdy/spdy_http_utils.cc
+@@ -201,7 +201,15 @@ void CreateSpdyHeadersFromHttpRequest(const HttpRequestInfo& info,
+                                       const HttpRequestHeaders& request_headers,
+                                       quiche::HttpHeaderBlock* headers) {
+   headers->insert({spdy::kHttp2MethodHeader, info.method});
+-  if (info.method == "CONNECT") {
++  if (std::optional<std::string> protocol =
++          request_headers.GetHeader(kExtendedConnectHeader);
++      protocol && info.method == "CONNECT") {
++    headers->insert(
++        {spdy::kHttp2AuthorityHeader, GetHostAndOptionalPort(info.url)});
++    headers->insert({spdy::kHttp2SchemeHeader, info.url.GetScheme()});
++    headers->insert({spdy::kHttp2PathHeader, info.url.PathForRequest()});
++    headers->insert({spdy::kHttp2ProtocolHeader, *protocol});
++  } else if (info.method == "CONNECT") {
+     headers->insert({spdy::kHttp2AuthorityHeader, GetHostAndPort(info.url)});
+   } else {
+     headers->insert(
+@@ -217,6 +225,9 @@ void CreateSpdyHeadersFromHttpRequest(const HttpRequestInfo& info,
+       (*headers)[spdy::kHttp2AuthorityHeader] = it.value();
+       continue;
+     }
++    if (name == kExtendedConnectHeader) {
++      continue;
++    }
+     if (name.empty() || name[0] == ':' || name == "connection" ||
+         name == "proxy-connection" || name == "transfer-encoding" ||
+         name == "host") {
+diff --git a/src/net/spdy/spdy_http_utils.h b/src/net/spdy/spdy_http_utils.h
+index e6f829b..2b09af3 100644
+--- a/src/net/spdy/spdy_http_utils.h
++++ b/src/net/spdy/spdy_http_utils.h
+@@ -27,6 +27,10 @@ class HttpResponseHeaders;
+ // RFC 9218.
+ NET_EXPORT extern const char* const kHttp2PriorityHeader;
+ 
++// Turns a CONNECT request into an extended one: its value is sent as
++// `:protocol`, next to the scheme and the path of the URL.
++inline constexpr char kExtendedConnectHeader[] = "-connect-protocol";
++
+ // Convert a quiche::HttpHeaderBlock into an HttpResponseInfo with some checks.
+ // `headers` input parameter with the quiche::HttpHeaderBlock.
+ // `response` output parameter for the HttpResponseInfo.

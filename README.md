@@ -34,8 +34,9 @@ This fetches the source that [`UPSTREAM`](UPSTREAM) names, applies [`patches/`](
 |---|---|
 | `0001-build.sh-choose-the-targets` | naiveproxy's build script can build something other than `naive` |
 | `0002-cronet-shared-library-on-macOS` | the tree has this target for Linux and Windows only |
+| `0003-HTTP-datagrams-for-bidirectional-streams` | Chromium's network stack has HTTP datagrams (RFC 9297), but the C API does not reach them |
 
-None of them changes what the library does. kanade needs no change to Chromium's network stack: B2ON is an option that Chromium already has, and recovery works on packets outside the library.
+The first two do not change what the library does. The third adds two functions, `bidirectional_stream_set_datagram_callback` and `bidirectional_stream_send_datagrams`, and the request header `-connect-protocol` for extended CONNECT; `bidirectional_stream_c.h` describes them. Programs that do not use them get what they got before, and so does the network: Chromium announces its support for datagrams on every HTTP/3 connection anyway.
 
 ## Update it
 
