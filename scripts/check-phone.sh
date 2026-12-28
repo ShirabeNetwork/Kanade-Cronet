@@ -26,12 +26,15 @@ android() {
     # This image translates ARM programs, so it runs all of them.
     local image='system-images;android-30;google_apis;x86_64'
     { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" >/dev/null
+    # Its two programs do not agree on where this is if XDG_CONFIG_HOME is set.
+    export ANDROID_AVD_HOME=$work/avd
+    mkdir "$ANDROID_AVD_HOME"
     echo no | "$sdk/cmdline-tools/latest/bin/avdmanager" create avd -n check -k "$image" >/dev/null
     sudo chmod 666 /dev/kvm
     "$sdk/emulator/emulator" -avd check -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$work/emulator.log" 2>&1 &
     local adb=$sdk/platform-tools/adb
-    timeout 300 "$adb" wait-for-device
-    timeout 300 "$adb" shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done'
+    timeout 240 "$adb" wait-for-device shell 'while [ -z "$(getprop sys.boot_completed)" ]; do sleep 1; done' ||
+        { tail -40 "$work/emulator.log"; exit 1; }
     "$adb" push "$work/check" "$package/libcronet.so" /data/local/tmp/ >/dev/null
     "$adb" shell chmod 755 /data/local/tmp/check
     "$python" "$here/check.py" "$package" "$adb" shell /data/local/tmp/check /data/local/tmp/libcronet.so
