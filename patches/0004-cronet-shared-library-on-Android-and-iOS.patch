@@ -64,7 +64,7 @@ index 4a74710..aa9cb36 100644
      shared_library("cronet") {
        deps = [
          "//base",
-@@ -151,12 +151,12 @@ if (false) {
+@@ -151,12 +151,14 @@ if (false) {
  
        # On Linux, use version script to limit exported symbols to public API only.
        # This reduces symbol pollution and binary size.
@@ -77,6 +77,8 @@ index 4a74710..aa9cb36 100644
 -      if (is_mac) {
 +      if (is_apple) {
          ldflags = [
++          # Room for the longer name that the library has inside a framework.
++          "-Wl,-headerpad_max_install_names",
            "-Wl,-exported_symbol,_Cronet_*",
            "-Wl,-exported_symbol,_bidirectional_stream_*",
 diff --git a/src/chrome/version.gni b/src/chrome/version.gni
