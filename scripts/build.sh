@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Build libcronet and pack it with its headers and licences.
 #
-#   scripts/build.sh <x64|arm64>
+#   scripts/build.sh <x64|arm64|arm> [android|ios|ios-simulator]
 #
 # Builds for the system it runs on: Linux (x64 machines), macOS or Windows
-# (Git Bash). Needs git, python3, curl, unzip, ninja, and on Linux gpg and
+# (Git Bash). Linux builds for Android too, and macOS with Xcode for iOS.
+# Needs git, python3, curl, unzip, ninja, and on Linux gpg and
 # pkg-config; ccache is used if it is there. Downloads Chromium's own compiler
 # and takes some 15 GB in source/. The result is dist/libcronet-*.tar.gz.
 set -euo pipefail
 
-arch=${1:?usage: scripts/build.sh <x64|arm64>}
+arch=${1:?usage: scripts/build.sh <x64|arm64|arm> [android|ios|ios-simulator]}
+phone=${2:-}
 root=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck source=../UPSTREAM
 . "$root/UPSTREAM"
@@ -18,6 +20,25 @@ case $(uname) in
     Darwin) system=macos built=libcronet.dylib library=libcronet.dylib ;;
     MINGW* | MSYS*) system=windows built=cronet.dll library=libcronet.dll ;;
     *) echo "unknown system" >&2; exit 1 ;;
+esac
+host=$system
+name=$system-$arch
+flags="target_cpu=\"$arch\""
+case $host/$phone in
+    */) ;;
+    linux/android)
+        system=android name=android-$arch
+        flags="$flags target_os=\"android\""
+        ;;
+    macos/ios)
+        system=ios name=ios-$arch
+        flags="$flags target_os=\"ios\" target_environment=\"device\""
+        ;;
+    macos/ios-simulator)
+        system=ios name=ios-$arch-simulator
+        flags="$flags target_os=\"ios\" target_environment=\"simulator\""
+        ;;
+    *) echo "$host cannot build for $phone" >&2; exit 1 ;;
 esac
 python=$(command -v python3 || command -v python)
 
@@ -28,9 +49,9 @@ if [ "$system" = linux ]; then
     rm -f build/linux/sysroot_scripts/keyring.gpg
     GPG_TTY=/dev/null build/linux/sysroot_scripts/generate_keyring.sh
 fi
-export EXTRA_FLAGS="target_cpu=\"$arch\"" NINJA_TARGETS=components/cronet:cronet
+export EXTRA_FLAGS="$flags" NINJA_TARGETS=components/cronet:cronet
 ./get-clang.sh
-if [ "$system" = macos ]; then
+if [ "$host" = macos ]; then
     # Linking a dynamic library takes these two; the compiler's archive has
     # neither, and naiveproxy itself never links one.
     for tool in llvm-otool llvm-nm; do
@@ -40,15 +61,15 @@ if [ "$system" = macos ]; then
 fi
 ./build.sh
 
-name=libcronet-$chromium-$system-$arch
+name=libcronet-$chromium-$name
 out=$root/dist/$name
 rm -rf "$out"
 mkdir -p "$out/include"
 cp "out/Release/$built" "$out/$library"
 case $system in
-    linux) third_party/llvm-build/Release+Asserts/bin/llvm-objcopy --strip-unneeded "$out/$library" ;;
+    linux | android) third_party/llvm-build/Release+Asserts/bin/llvm-objcopy --strip-unneeded "$out/$library" ;;
     # Stripping breaks the ad hoc signature that arm64 demands.
-    macos) strip -x "$out/$library" && codesign --force --sign - "$out/$library" ;;
+    macos | ios) strip -x "$out/$library" && codesign --force --sign - "$out/$library" ;;
 esac
 cp components/cronet/native/include/cronet_c.h \
     components/cronet/native/include/cronet_export.h \

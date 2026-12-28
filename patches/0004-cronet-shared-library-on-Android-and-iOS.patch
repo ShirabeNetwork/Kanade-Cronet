@@ -1,0 +1,81 @@
+diff --git a/src/build.sh b/src/build.sh
+index 576bff1..1ae5a69 100755
+--- a/src/build.sh
++++ b/src/build.sh
+@@ -5,6 +5,16 @@ export TMPDIR="$PWD/tmp"
+ rm -rf "$TMPDIR"
+ mkdir -p "$TMPDIR"
+ 
++# iOS has neither the branded parts nor profiles in this tree.
++chrome_branded=true
++pgo_phase=2
++case "$EXTRA_FLAGS" in
++*target_os=\"ios\"*)
++  chrome_branded=false
++  pgo_phase=0
++  ;;
++esac
++
+ if [ "$1" = debug ]; then
+   out=out/Debug
+   flags="
+@@ -15,10 +25,10 @@ else
+   out=out/Release
+   flags="
+     is_official_build=true
+-    is_chrome_branded=true
++    is_chrome_branded=$chrome_branded
+     exclude_unwind_tables=true
+     enable_resource_allowlist_generation=false
+-    chrome_pgo_phase=2
++    chrome_pgo_phase=$pgo_phase
+     symbol_level=0"
+ fi
+ 
+@@ -106,6 +116,18 @@ case "$EXTRA_FLAGS" in
+   ;;
+ esac
+ 
++case "$EXTRA_FLAGS" in
++*target_os=\"ios\"*)
++  # PartitionAlloc: an allocator of its own does not start inside of an app
++  # that has one already.
++  flags="$flags"'
++    ios_enable_code_signing=false
++    ios_deployment_target="15.0"
++    ios_partition_alloc_enabled=false
++    enable_built_in_dns=true'
++  ;;
++esac
++
+ # See https://github.com/llvm/llvm-project/issues/86430
+ if [ "$target_os" = "linux" -a "$target_cpu" = "x64" ]; then
+   flags="$flags"'
+diff --git a/src/components/cronet/BUILD.gn b/src/components/cronet/BUILD.gn
+index 4a74710..aa9cb36 100644
+--- a/src/components/cronet/BUILD.gn
++++ b/src/components/cronet/BUILD.gn
+@@ -129,7 +129,7 @@ if (false) {
+   # On Windows, Go's CGO cannot link MSVC-compiled static libraries,
+   # so we provide a DLL for runtime loading via purego + memmod.
+   # On Linux, shared library is provided for purego mode and release distribution.
+-  if (is_win || is_linux || is_mac) {
++  if (is_win || is_linux || is_mac || is_android || is_ios) {
+     shared_library("cronet") {
+       deps = [
+         "//base",
+@@ -151,12 +151,12 @@ if (false) {
+ 
+       # On Linux, use version script to limit exported symbols to public API only.
+       # This reduces symbol pollution and binary size.
+-      if (is_linux) {
++      if (is_linux || is_android) {
+         inputs = [ "cronet_exports.lst" ]
+         ldflags =
+             [ "-Wl,--version-script=" + rebase_path("cronet_exports.lst") ]
+       }
+-      if (is_mac) {
++      if (is_apple) {
+         ldflags = [
+           "-Wl,-exported_symbol,_Cronet_*",
+           "-Wl,-exported_symbol,_bidirectional_stream_*",
