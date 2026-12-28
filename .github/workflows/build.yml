@@ -1,5 +1,7 @@
 name: build
 
+# A push to main or a manual run builds and checks. A tag publishes what a run
+# for the same commit has built, and builds nothing.
 on:
   push:
     branches: [main]
@@ -26,11 +28,13 @@ jobs:
   # `check` is the system the library is for, an older release of it if possible.
   # `interop` is where the programs of kanade get compiled and run with it.
   targets:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
       desktops: ${{ steps.pick.outputs.desktops }}
       phones: ${{ steps.pick.outputs.phones }}
+      apple: ${{ steps.pick.outputs.apple }}
     steps:
       - id: pick
         env:
@@ -55,6 +59,8 @@ jobs:
               echo "matrix=$(pick true)"
               echo "desktops=$(pick '.phone == null')"
               echo "phones=$(pick '.phone != null')"
+              # Whether the five for Apple's systems are among them.
+              echo "apple=$(pick '.runner | startswith("macos")' | jq -c '.include | length == 5')"
           } | tee -a "$GITHUB_OUTPUT"
 
   build:
@@ -121,7 +127,7 @@ jobs:
 
   check:
     needs: [targets, build]
-    if: ${{ !cancelled() && fromJSON(needs.targets.outputs.desktops).include[0] }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && fromJSON(needs.targets.outputs.desktops).include[0] }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.desktops) }}
@@ -144,7 +150,7 @@ jobs:
   # iPhone, so that only gets looked at.
   check-phone:
     needs: [targets, build]
-    if: ${{ !cancelled() && fromJSON(needs.targets.outputs.phones).include[0] }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && fromJSON(needs.targets.outputs.phones).include[0] }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.phones) }}
@@ -163,11 +169,55 @@ jobs:
           tar xzf dist/*.tar.gz -C dist
           scripts/check-phone.sh dist/*/
 
-  # kanade's client with this library against kanade's server; on Linux also
-  # across a link that loses packets.
+  # What Xcode and Swift packages take, for iPhones, simulators and Macs.
+  xcframework:
+    needs: [targets, build]
+    if: needs.targets.outputs.apple == 'true'
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "*os-*"
+          merge-multiple: true
+          path: dist
+      - run: |
+          . ./UPSTREAM
+          cd dist
+          for archive in *.tar.gz; do tar xzf "$archive"; done
+          name=libcronet-$chromium
+          python3 ../scripts/xcframework.py Cronet io.github.shirabenetwork.cronet "$chromium" "$name-ios-arm64/include" . \
+              --macos "$name"-macos-{arm64,x64}/libcronet.dylib \
+              --ios "$name-ios-arm64/libcronet.dylib" \
+              --simulator "$name"-ios-{arm64,x64}-simulator/libcronet.dylib
+          plutil -p Cronet.xcframework/Info.plist
+          codesign --verify --deep Cronet.xcframework/*/Cronet.framework
+          # From the zip, as an app gets it.
+          mkdir unpacked
+          unzip -q Cronet.xcframework.zip -d unpacked
+          diff -r Cronet.xcframework unpacked/Cronet.xcframework
+          printf '#include <stdio.h>\n#include <Cronet/cronet_c.h>\nint main(void) {\n  Cronet_EnginePtr engine = Cronet_Engine_Create();\n  puts(Cronet_Engine_GetVersionString(engine));\n  Cronet_Engine_Destroy(engine);\n}\n' >version.c
+          macos=$(echo unpacked/Cronet.xcframework/macos-*)
+          clang -F "$macos" -framework Cronet -Wl,-rpath,"$PWD/$macos" version.c -o version
+          ./version | grep -F "$chromium"
+          ios=$(echo unpacked/Cronet.xcframework/ios-*-simulator)
+          xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=15.0 -F "$ios" -framework Cronet version.c -o version-simulator
+          ls -l Cronet.xcframework.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xcframework
+          path: dist/Cronet.xcframework.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  # kanade's client with this library against kanade's server. What it does on
+  # a link that loses packets, kanade tests with every library it takes.
   interop:
     needs: [targets, build]
-    if: ${{ !cancelled() && fromJSON(needs.targets.outputs.desktops).include[0] }}
+    if: ${{ !cancelled() && needs.targets.result == 'success' && fromJSON(needs.targets.outputs.desktops).include[0] }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.targets.outputs.desktops) }}
@@ -185,16 +235,15 @@ jobs:
           path: dist
       - run: tar xzf dist/*.tar.gz -C dist
       - run: cargo build --workspace --locked
+      - run: cargo test --locked -p kanade-server --lib --no-run --message-format json >peer.json
       - run: $(command -v python3 || command -v python) scripts/loopback.py dist/*/libcronet.*
-      - if: runner.os == 'Linux'
-        run: sudo scripts/interop.sh dist/*/libcronet.so
 
   release:
-    needs: [build, check, check-phone, interop]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
@@ -205,10 +254,24 @@ jobs:
       - run: |
           . ./UPSTREAM
           [[ $GITHUB_REF_NAME == "v$chromium-"* ]]
-      - uses: actions/download-artifact@v4
-        with:
-          path: dist
-          merge-multiple: true
+      # What was built and checked for this commit, and not a second build.
+      - run: |
+          for run in $(gh run list --workflow build.yml --commit "$GITHUB_SHA" --status success --json databaseId --jq '.[].databaseId'); do
+              rm -rf artifacts
+              gh run download "$run" --dir artifacts
+              # Not one that only built some.
+              if [ "$(find artifacts -name 'libcronet-*.tar.gz' | wc -l)" = 11 ] && [ -e artifacts/xcframework/Cronet.xcframework.zip ]; then
+                  echo "from run $run"
+                  mkdir dist
+                  find artifacts -type f -exec mv {} dist/ \;
+                  exit
+              fi
+          done
+          echo "no successful run has built everything for this commit" >&2
+          exit 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       # The source as it was compiled, so that nobody depends on a branch
       # that somebody else may delete.
       - run: |
