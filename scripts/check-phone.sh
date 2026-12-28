@@ -23,8 +23,9 @@ android() {
     "$bin/llvm-readelf" -dW "$package/libcronet.so" | grep -E 'NEEDED|SONAME'
     "$bin/${1}24-clang" -Wall -o "$work/check" "$here/check.c" -ldl
 
-    # This image translates ARM programs, so it runs all of them.
-    local image='system-images;android-30;google_apis;x86_64'
+    # These images translate ARM programs. The one of Android 11 has 32 bits,
+    # but does not know every instruction for 64 bits.
+    local image="system-images;android-${ANDROID_API:-30};google_apis;x86_64"
     { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" >/dev/null
     # Its two programs do not agree on where this is if XDG_CONFIG_HOME is set.
     export ANDROID_AVD_HOME=$work/avd
