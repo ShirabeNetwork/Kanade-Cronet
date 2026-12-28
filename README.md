@@ -40,8 +40,9 @@ This fetches the source that [`UPSTREAM`](UPSTREAM) names, applies [`patches/`](
 | `0002-cronet-shared-library-on-macOS` | the tree has this target for Linux and Windows only |
 | `0003-HTTP-datagrams-for-bidirectional-streams` | Chromium's network stack has HTTP datagrams (RFC 9297), but the C API does not reach them |
 | `0004-cronet-shared-library-on-Android-and-iOS` | the same as the second, for phones |
+| `0005-no-SIGPIPE-on-Apple-s-systems` | iOS takes the sockets of a suspended app away, and the next write to one ended the app |
 
-The first two and the last do not change what the library does. The third adds two functions, `bidirectional_stream_set_datagram_callback` and `bidirectional_stream_send_datagrams`, and the request header `-connect-protocol` for extended CONNECT; `bidirectional_stream_c.h` describes them. Programs that do not use them get what they got before, and so does the network: Chromium announces its support for datagrams on every HTTP/3 connection anyway.
+The first two and the fourth do not change what the library does. The third adds two functions, `bidirectional_stream_set_datagram_callback` and `bidirectional_stream_send_datagrams`, and the request header `-connect-protocol` for extended CONNECT; `bidirectional_stream_c.h` describes them. Programs that do not use them get what they got before, and so does the network: Chromium announces its support for datagrams on every HTTP/3 connection anyway.
 
 ## Update it
 

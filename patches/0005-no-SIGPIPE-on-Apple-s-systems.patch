@@ -1,0 +1,20 @@
+diff --git a/src/net/socket/socket_descriptor.cc b/src/net/socket/socket_descriptor.cc
+index 01e0781..6ecf68e 100644
+--- a/src/net/socket/socket_descriptor.cc
++++ b/src/net/socket/socket_descriptor.cc
+@@ -37,6 +37,15 @@ SocketDescriptor CreatePlatformSocket(int family, int type, int protocol) {
+   return result;
+ #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   SocketDescriptor result = ::socket(family, type, protocol);
++#if BUILDFLAG(IS_APPLE)
++  // iOS takes the sockets of a suspended app away. Writing to one afterwards
++  // raises SIGPIPE, for UDP too. Chrome ignores that signal, but a program that
++  // only loads this library may not, and would end.
++  if (result != kInvalidSocket) {
++    const int on = 1;
++    setsockopt(result, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on));
++  }
++#endif
+   return result;
+ #endif  // BUILDFLAG(IS_WIN)
+ }
