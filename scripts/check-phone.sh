@@ -37,7 +37,8 @@ android() {
         { tail -40 "$work/emulator.log"; exit 1; }
     "$adb" push "$work/check" "$package/libcronet.so" /data/local/tmp/ >/dev/null
     "$adb" shell chmod 755 /data/local/tmp/check
-    "$python" "$here/check.py" "$package" "$adb" shell /data/local/tmp/check /data/local/tmp/libcronet.so
+    "$python" "$here/check.py" "$package" "$adb" shell /data/local/tmp/check /data/local/tmp/libcronet.so ||
+        { "$adb" logcat -d -b crash,main | grep -E 'DEBUG|FATAL|chromium|linker' | tail -80; exit 1; }
     "$adb" emu kill >/dev/null
 }
 
