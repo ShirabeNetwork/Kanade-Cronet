@@ -1,0 +1,32 @@
+diff --git a/src/components/cronet/native/generated/cronet.idl_c.h b/src/components/cronet/native/generated/cronet.idl_c.h
+index 988e6ef..68189d7 100644
+--- a/src/components/cronet/native/generated/cronet.idl_c.h
++++ b/src/components/cronet/native/generated/cronet.idl_c.h
+@@ -8,6 +8,11 @@
+ #define COMPONENTS_CRONET_NATIVE_GENERATED_CRONET_IDL_C_H_
+ #include "cronet_export.h"
+ 
++// C before C23 has no bool without it.
++#ifndef __cplusplus
++#include <stdbool.h>
++#endif
++
+ #ifdef __cplusplus
+ extern "C" {
+ #endif
+diff --git a/src/components/grpc_support/include/bidirectional_stream_c.h b/src/components/grpc_support/include/bidirectional_stream_c.h
+index c1ba860..fb4e64e 100644
+--- a/src/components/grpc_support/include/bidirectional_stream_c.h
++++ b/src/components/grpc_support/include/bidirectional_stream_c.h
+@@ -17,6 +17,11 @@ extern "C" {
+ 
+ #include <stddef.h>
+ 
++// C before C23 has no bool without it.
++#ifndef __cplusplus
++#include <stdbool.h>
++#endif
++
+ /* Engine API. */
+ 
+ /* Opaque object representing a Bidirectional stream creating engine. Created
