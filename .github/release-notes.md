@@ -4,7 +4,7 @@ Each archive has the library, its headers, the licences of everything in it (`LI
 
 From `v154.0.8037.49-2` on, the library can send and receive HTTP datagrams, which kanade needs for UDP.
 
-From `v154.0.8037.49-3` on, there are builds for Android and iOS, and an `.xcframework` for apps. They are experimental: they are tested in an emulator and a simulator, but not on an iPhone. The one for macOS no longer raises `SIGPIPE`, which could end the program that uses it. Those for Linux and Windows are built from the same source as before.
+From `v154.0.8037.49-3` on, there are builds for Android and iOS, and an `.xcframework` for apps. They are experimental: they are tested in emulators, a simulator and a virtual iPhone, but not yet on real phones. The one for macOS no longer raises `SIGPIPE`, which could end the program that uses it. Those for Linux and Windows are built from the same source as before.
 
 Check a download with `sha256sum --check --ignore-missing SHA256SUMS`, or see that this repository's workflow built it: `gh attestation verify <file> --repo ShirabeNetwork/Kanade-Cronet`.
 

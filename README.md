@@ -11,8 +11,8 @@ From the [releases](https://github.com/ShirabeNetwork/Kanade-Cronet/releases): `
 
 - Linux: a system with glibc. The library uses nothing newer than glibc 2.17; it is tested on Ubuntu 22.04 and 24.04.
 - macOS: 13 or newer. The library has only an ad hoc signature.
-- Android: 7.0 or newer, with pages of 4 or 16 kB. It needs no Java. It is tested in an emulator with Android 11, which also translates the ARM builds.
-- iOS: 15 or newer. It is tested in the simulator; **nobody has run it on an iPhone yet**. An app has to sign it. The builds for phones are new and experimental.
+- Android: 7.0 or newer, with pages of 4 or 16 kB. It needs no Java. It is tested in emulators with Android 11 and 15, which also translate the ARM builds.
+- iOS: 15 or newer. It is tested in the simulator, and as a part of kanade on a virtual iPhone with iOS 27, but **not yet on a real one**. An app has to sign it. The builds for phones are new and experimental.
 
 To see that a file comes from this repository's workflow:
 
