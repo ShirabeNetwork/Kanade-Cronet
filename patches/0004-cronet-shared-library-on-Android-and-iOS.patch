@@ -79,3 +79,29 @@ index 4a74710..aa9cb36 100644
          ldflags = [
            "-Wl,-exported_symbol,_Cronet_*",
            "-Wl,-exported_symbol,_bidirectional_stream_*",
+diff --git a/src/chrome/version.gni b/src/chrome/version.gni
+index 934e5d9..9563bc2 100644
+--- a/src/chrome/version.gni
++++ b/src/chrome/version.gni
+@@ -233,12 +233,15 @@ if (is_mac) {
+ 
+   # There is a different version code only for arm64.
+   if (is_high_end_android && target_cpu != "arm64") {
+-    trichrome_64_32_high_beta_version_code = trichrome_64_32_beta_version_code
+-    trichrome_64_32_high_version_code = trichrome_64_32_version_code
+-    trichrome_auto_64_32_high_version_code = trichrome_auto_64_32_version_code
+-    webview_64_32_high_beta_version_code = webview_64_32_beta_version_code
+-    webview_64_32_high_stable_version_code = webview_64_32_stable_version_code
+-    webview_auto_64_32_high_version_code = webview_auto_64_32_version_code
++    # version.py does not make these for 32-bit processors.
++    if (target_cpu == "x64") {
++      trichrome_64_32_high_beta_version_code = trichrome_64_32_beta_version_code
++      trichrome_64_32_high_version_code = trichrome_64_32_version_code
++      trichrome_auto_64_32_high_version_code = trichrome_auto_64_32_version_code
++      webview_64_32_high_beta_version_code = webview_64_32_beta_version_code
++      webview_64_32_high_stable_version_code = webview_64_32_stable_version_code
++      webview_auto_64_32_high_version_code = webview_auto_64_32_version_code
++    }
+     chrome_high_version_code = chrome_version_code
+     chrome_high_beta_version_code = chrome_beta_version_code
+   }
