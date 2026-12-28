@@ -23,9 +23,9 @@ android() {
     "$bin/llvm-readelf" -dW "$package/libcronet.so" | grep -E 'NEEDED|SONAME'
     "$bin/${1}24-clang" -Wall -o "$work/check" "$here/check.c" -ldl
 
-    # These images translate ARM programs. The one of Android 11 has 32 bits,
-    # but does not know every instruction for 64 bits.
-    local image="system-images;android-${ANDROID_API:-30};google_apis;x86_64"
+    # These images translate ARM programs. The last one with 32 bits is that of
+    # Android 11, which in turn does not know every instruction for 64 bits.
+    local image="system-images;android-$2;google_apis;x86_64"
     { yes || true; } | "$sdk/cmdline-tools/latest/bin/sdkmanager" --install emulator platform-tools "$image" >/dev/null
     # Its two programs do not agree on where this is if XDG_CONFIG_HOME is set.
     export ANDROID_AVD_HOME=$work/avd
@@ -41,6 +41,7 @@ android() {
     "$python" "$here/check.py" "$package" "$adb" shell /data/local/tmp/check /data/local/tmp/libcronet.so ||
         { "$adb" logcat -d -b crash,main | grep -E 'DEBUG|FATAL|chromium|linker' | tail -80; exit 1; }
     "$adb" emu kill >/dev/null
+    wait
 }
 
 ios() {
@@ -67,9 +68,9 @@ print(next(d["udid"] for r, ds in sorted(json.load(sys.stdin)["devices"].items()
 
 python=$(command -v python3)
 case $(basename "$package") in
-    *-android-arm64) android aarch64-linux-android ;;
-    *-android-arm) android armv7a-linux-androideabi ;;
-    *-android-x64) android x86_64-linux-android ;;
+    *-android-arm64) android aarch64-linux-android 35 ;;
+    *-android-arm) android armv7a-linux-androideabi 30 ;;
+    *-android-x64) android x86_64-linux-android 35 ;;
     *-ios-arm64) ios arm64 device ;;
     *-ios-arm64-simulator) ios arm64 simulator ;;
     *-ios-x64-simulator) ios x86_64 simulator ;;
